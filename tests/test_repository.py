@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -296,6 +297,24 @@ class RepositoryTest(unittest.TestCase):
         self.assertFalse(partial["complete"])
         self.assertEqual(len(partial["hits"]), 1)
         self.assertIn("offline", {e["remote"] for e in partial["errors"]})
+
+    def test_receive_pack_race_and_policy_statuses(self):
+        remote = self.a.remote("team")
+        for reason in (
+            "failed to update ref",
+            "incorrect old value provided",
+            "reference already exists",
+            "pre-receive hook declined",
+        ):
+            output = f"!\tHEAD:refs/heads/main\t[remote rejected] ({reason})\nDone\n".encode()
+            result = subprocess.CompletedProcess([], 1, stdout=output)
+            with self.subTest(reason=reason), patch.object(remote, "run", return_value=result):
+                if reason == "pre-receive hook declined":
+                    with self.assertRaises(Error) as exc:
+                        remote.publish("fixture")
+                    self.assertEqual(exc.exception.code, "PUSH_REJECTED")
+                else:
+                    self.assertEqual(remote.publish("fixture"), "raced")
 
     def test_branch_rewrite_and_server_policy(self):
         tip = self.a.remote("team").fetch().head

@@ -245,10 +245,20 @@ class Remote:
         )
         if result.returncode == 0:
             return "accepted"
-        if b"[remote rejected]" in result.stdout and b"failed to update ref" not in result.stdout:
-            raise Error("PUSH_REJECTED", "Server rejected publication. Check branch policy.")
-        if b"[rejected]" in result.stdout or b"failed to update ref" in result.stdout:
-            return "raced"
+        for line in result.stdout.splitlines():
+            if not line.startswith(b"!\t"):
+                continue
+            summary = line.rsplit(b"\t", 1)[-1]
+            if summary.startswith(b"[rejected]"):
+                return "raced"
+            if summary.startswith(b"[remote rejected]"):
+                if summary in (
+                    b"[remote rejected] (failed to update ref)",
+                    b"[remote rejected] (incorrect old value provided)",
+                    b"[remote rejected] (reference already exists)",
+                ):
+                    return "raced"
+                raise Error("PUSH_REJECTED", "Server rejected publication. Check branch policy.")
         return "unknown"
 
 

@@ -38,20 +38,27 @@ def contention(root, rounds, seed):
             address = rng.choice(addresses)
             current = catalog.get(clients[i], address)
             tx = new_id()
-            try:
-                service.write(
-                    clients[i],
-                    "update_memory",
-                    address,
-                    tx=tx,
-                    body=str(int(current["body"]) + 1),
-                    expected_revision=current["revision"],
-                )
-            except Error as exc:
-                if exc.code == "VERSION_CONFLICT":
-                    continue
-                raise
-            published.append((address, tx))
+            for attempt in range(3):
+                try:
+                    if attempt:
+                        transactions.retry(clients[i], tx)
+                    else:
+                        service.write(
+                            clients[i],
+                            "update_memory",
+                            address,
+                            tx=tx,
+                            body=str(int(current["body"]) + 1),
+                            expected_revision=current["revision"],
+                        )
+                except Error as exc:
+                    if exc.code == "VERSION_CONFLICT":
+                        break
+                    if exc.code in {"RETRY_EXHAUSTED", "OUTCOME_UNKNOWN"} and attempt < 2:
+                        continue
+                    raise
+                published.append((address, tx))
+                break
         return published
 
     with ThreadPoolExecutor(len(clients)) as pool:
