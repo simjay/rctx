@@ -1,4 +1,4 @@
-# RCTX
+# <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/simjay/rctx/main/docs/brand/imprint-dark.png"><img src="https://raw.githubusercontent.com/simjay/rctx/main/docs/brand/imprint.png" alt="" width="36" height="36" align="absmiddle" hspace="4"></picture>RCTX
 
 Remote Context is a transactional, searchable, shared context system for humans and AI agents. Each memory has an address, a revision, and a Markdown body. A Git branch holds the bodies, metadata, lexical indexes, and transaction receipts. Python clients perform the computation.
 

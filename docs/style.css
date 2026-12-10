@@ -18,7 +18,7 @@ a:focus-visible { outline: 3px solid #237959; outline-offset: 3px; }
 header { border-bottom: 1px solid var(--line); }
 .bar, .layout { width: min(1120px, 90%); margin: auto; }
 .bar { display: flex; align-items: center; gap: 1.3rem; min-height: 70px; }
-.brand { font: bold 1.45rem/1 "IBM Plex Mono", monospace; color: var(--ink); text-decoration: none; }
+.brand { display: inline-flex; align-items: center; gap: 8px; font: bold 1.45rem/1 "IBM Plex Mono", monospace; color: var(--ink); text-decoration: none; }
 .label, nav { font-size: .88rem; color: var(--muted); }
 .source { margin-left: auto; font-size: .85rem; }
 .layout { display: grid; grid-template-columns: minmax(150px, .25fr) minmax(0, 1fr); gap: 6%; padding: 3rem 0 5rem; }
@@ -43,4 +43,9 @@ li { margin-block: .35rem; }
   nav strong { width: 100%; margin: 0; }
   nav a { padding: 0; }
   pre { padding: .9rem; }
+}
+@media (max-width: 420px) {
+  .bar { gap: 8px; }
+  .source-detail { display: none; }
+  .source { white-space: nowrap; }
 }
