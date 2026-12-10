@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Validate release identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.identity.outputs.version }}
+      prerelease: ${{ steps.identity.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+      - id: identity
+        name: Check version, ref, and main ancestry
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          version = project["version"]
+          match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((?:\.dev|a|b|rc)(?:0|[1-9][0-9]*))?", version)
+          if project["name"] != "remote-context" or not match:
+              raise SystemExit("Invalid release metadata")
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              if os.environ["GITHUB_REF"] != f"refs/tags/v{version}" or os.environ["GITHUB_ACTOR"] != os.environ["GITHUB_REPOSITORY_OWNER"]:
+                  raise SystemExit("Expected an owner-pushed tag matching the package version")
+          elif os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit("Run rehearsals from main")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("version=" + version, file=out)
+              print("prerelease=" + str(bool(match[4])).lower(), file=out)
+          PY
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  rehearsal:
+    name: Rehearse upload and recovery
+    if: github.event_name == 'workflow_dispatch'
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist
+      - run: python scripts/release_files.py rehearse
+
+  publish:
+    name: Publish verified files to PyPI
+    if: github.event_name == 'push'
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/remote-context/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist
+      - id: pending
+        run: python3 scripts/release_files.py stage
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        if: steps.pending.outputs.upload == 'true'
+        with:
+          packages-dir: pending/
+
+  verify-pypi:
+    name: Verify public PyPI installation
+    needs: [publish, version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PIP_INDEX_URL: https://pypi.org/simple/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist
+      - run: python scripts/release_files.py published
+      - name: Test exact release in two clean environments
+        shell: bash
+        run: |
+          for mode in core mcp; do
+            python -m venv "$RUNNER_TEMP/$mode"
+            py="$RUNNER_TEMP/$mode/bin/python"
+            spec="remote-context==$VERSION"
+            if [[ "$mode" == mcp ]]; then spec="remote-context[mcp]==$VERSION"; fi
+            for delay in 2 4 8 16 32; do
+              if "$py" -m pip install --no-cache-dir "$spec"; then break; fi
+              sleep "$delay"
+            done
+            "$py" scripts/check_install.py "$mode"
+          done
+
+  github-release:
+    name: Publish GitHub Release
+    needs: [version, verify-pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist
+      - run: python3 scripts/release_files.py verify
+      - run: python3 scripts/github_release.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}

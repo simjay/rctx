@@ -1,18 +1,26 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rctx"
+name = "remote-context"
 version = "0.1.0.dev0"
 description = "Transactional, searchable context stored in Git"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {file = "LICENSE"}
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [project.optional-dependencies]
 mcp = ["mcp==1.30.0"]
+
+dev = ["build>=1.2", "twine>=6", "ruff==0.17.7"]
+
+[project.urls]
+Repository = "https://github.com/simjay/rctx"
+Documentation = "https://simjay.github.io/rctx/"
+Issues = "https://github.com/simjay/rctx/issues"
 
 [project.scripts]
 rctx = "rctx.cli:main"
@@ -22,3 +30,6 @@ where = ["src"]
 
 [tool.setuptools.data-files]
 "share/rctx/skills/rctx" = ["skills/rctx/SKILL.md"]
+
+[tool.ruff]
+line-length = 100

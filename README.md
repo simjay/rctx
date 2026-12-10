@@ -80,6 +80,8 @@ The [RCTX skill](skills/rctx/SKILL.md) describes recall, persistence, and confli
 
 This is an initial development implementation. The supplied [PRD](docs/RCTX_PRD.md) and [technical specification](docs/RCTX_TECH_SPEC.md) describe the broader proposed release. The CLI uses argparse and local registration files use JSON. Local state defaults to `~/.local/share/rctx`. Cache directories under `remotes/<alias>/cache.git` can be rebuilt. Keep registrations, pinned identities, and pending requests when recovering a client. Pending journals can contain memory text. After reconciling a failed or abandoned request, its local journal and conflict evidence under `pending/` can be removed.
 
+For packaging, CI, release rehearsals, and publication recovery, see the [release guide](docs/releasing.md).
+
 From the activated environment, run `python -m unittest discover -s tests -v`. The suite uses temporary Git repositories and isolated clients, forces publication races, injects lost push responses, and exercises CLI and MCP stdio calls. Installing the MCP extra enables the stdio test.
 
 Hosted Git authentication, deployment in individual agent hosts, large-corpus performance, and relevance benchmarks remain to be verified. Offline reads and NIDUS format compatibility remain open.

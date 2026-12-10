@@ -41,7 +41,7 @@ rctx --help</code></pre>
       <section id="first-memory">
         <h2>Save and retrieve a memory</h2>
         <p>Try the full workflow in a temporary directory. This creates an empty local Git repository and gives the client a separate place for its configuration and cache.</p>
-        <pre><code>demo=$(mktemp -d)
+        <pre data-example="quickstart"><code>demo=$(mktemp -d)
 export RCTX_HOME="$demo/client"
 git init --bare "$demo/memory.git"
 
