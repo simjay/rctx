@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install RCTX, save your first memory in Git, and retrieve it from a shell or an MCP client.">
+  <title>RCTX documentation · Remote Context</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header><div class="bar">
+    <a class="brand" href="./">RCTX</a><span class="label">Documentation</span>
+    <a class="source" href="https://github.com/simjay/rctx">GitHub repository ↗</a>
+  </div></header>
+  <div class="layout">
+    <nav aria-label="On this page">
+      <strong>On this page</strong>
+      <a href="#install">Install</a>
+      <a href="#first-memory">Save and retrieve</a>
+      <a href="#shared-repository">Share a repository</a>
+      <a href="#updates">Update safely</a>
+      <a href="#agents">Connect an agent</a>
+      <a href="#reference">Reference</a>
+    </nav>
+    <main id="content">
+      <h1>Remote Context</h1>
+      <p class="intro">Give humans and AI agents a shared memory they can search from anywhere they have Git access.</p>
+      <p>RCTX stores each memory as Markdown with metadata and a lexical index. A write publishes all three in one Git commit. Search and ranking run on your machine.</p>
+
+      <section id="install">
+        <h2>Install</h2>
+        <p>Start with Python 3.11 or later and Git on macOS or Linux. Install the first development version from the source repository in a virtual environment.</p>
+        <pre><code>python3.11 -m venv .venv
+. .venv/bin/activate
+python -m pip install 'rctx[mcp] @ git+https://github.com/simjay/rctx.git@ece327e112c4acc218c2502777ea7ba81e0a53d0'
+rctx --help</code></pre>
+        <p>The <code>mcp</code> extra includes the agent server. Omit <code>[mcp]</code> for the CLI alone. The <code>rctx</code> name on PyPI belongs to another project.</p>
+      </section>
+
+      <section id="first-memory">
+        <h2>Save and retrieve a memory</h2>
+        <p>Try the full workflow in a temporary directory. This creates an empty local Git repository and gives the client a separate place for its configuration and cache.</p>
+        <pre><code>demo=$(mktemp -d)
+export RCTX_HOME="$demo/client"
+git init --bare "$demo/memory.git"
+
+rctx remote add team "$demo/memory.git" --visibility private --allow-write
+rctx init team
+rctx namespace create team/engineering --description 'Engineering decisions'
+rctx remember team/engineering 'Use Python for small tools.' --title 'Language choice'
+rctx search 'small tools'</code></pre>
+        <p>The search hit includes the memory’s address, revision, and snapshot. You can search across all registered, search-enabled repositories, or browse one namespace with <code>rctx pull team/engineering</code>.</p>
+      </section>
+
+      <section id="shared-repository">
+        <h2>Share a repository</h2>
+        <p>Use a dedicated Git repository for memories. Register its URL and branch on each client. The first writer runs <code>rctx init</code> on the empty repository. A teammate joining later can register it read-only and fetch the current snapshot.</p>
+        <pre><code>rctx remote add shared git@github.com:YOUR-ORG/team-memory.git --branch main
+rctx sync shared
+rctx list --remote shared</code></pre>
+        <p>Add <code>--allow-write</code> during registration for a client that should write. Git credentials determine repository access. Every reader can see every namespace and its accessible history. Use separate repositories for different audiences.</p>
+      </section>
+
+      <section id="updates">
+        <h2>Update safely</h2>
+        <p>Set the following variables to the values returned by search. Read the exact snapshot, then submit the revision you reviewed with your edit.</p>
+        <pre><code>rctx get "$address" --at "$snapshot"
+rctx update "$address" --if-revision "$revision" --base-snapshot "$snapshot" \
+  --text 'Use Python for command-line tools.'</code></pre>
+        <p>If another writer changed that memory, RCTX returns conflict evidence for review. If a connection drops during publication, use <code>rctx transaction status REMOTE UUID</code> to check the receipt. Retry an uncertain write with the same transaction ID.</p>
+      </section>
+
+      <section id="agents">
+        <h2>Connect an agent</h2>
+        <p>Configure your MCP host to launch the virtual environment’s <code>rctx</code> executable with arguments <code>["mcp", "serve"]</code> and the same <code>RCTX_HOME</code> as the CLI. The server uses stdio and starts with read tools. To enable mutations, add <code>--allow-write</code> to the server arguments and authorize the target remote during registration.</p>
+        <p>The <a href="https://github.com/simjay/rctx/blob/main/skills/rctx/SKILL.md">RCTX agent skill</a> covers recall, persistence, and reviewing a conflicting edit with a human.</p>
+      </section>
+
+      <section id="reference">
+        <h2>Reference</h2>
+        <ul>
+          <li><a href="https://github.com/simjay/rctx/blob/main/README.md">CLI workflows, batch transactions, conflict review, and recovery</a></li>
+          <li><a href="https://github.com/simjay/rctx/blob/main/docs/RCTX_PRD.md">Product requirements and proposed release scope</a></li>
+          <li><a href="https://github.com/simjay/rctx/blob/main/docs/RCTX_TECH_SPEC.md">Technical specification and acceptance scenarios</a></li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

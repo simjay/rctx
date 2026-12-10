@@ -2,6 +2,8 @@
 
 Remote Context is a transactional, searchable, shared context system for humans and AI agents. Each memory has an address, a revision, and a Markdown body. A Git branch holds the bodies, metadata, lexical indexes, and transaction receipts. Python clients perform the computation.
 
+[Read the RCTX documentation](https://simjay.github.io/rctx/) for installation, shared repositories, and agent setup.
+
 ## Try it locally
 
 Use Python 3.11 or later and Git on macOS or Linux. From this source checkout, create an isolated environment and an empty local memory repository.

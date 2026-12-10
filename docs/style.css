@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light;
+  --ink: #202b29;
+  --muted: #465b54;
+  --line: #cdd6cc;
+  --link: #17614a;
+  background: #fafbf7;
+  color: var(--ink);
+  font: 17px/1.65 "Source Sans 3", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--link); text-underline-offset: .2em; }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible { outline: 3px solid #237959; outline-offset: 3px; }
+.skip { position: absolute; left: -100vw; background: white; padding: .4em; }
+.skip:focus { left: 0; }
+header { border-bottom: 1px solid var(--line); }
+.bar, .layout { width: min(1120px, 90%); margin: auto; }
+.bar { display: flex; align-items: center; gap: 1.3rem; min-height: 70px; }
+.brand { font: bold 1.45rem/1 "IBM Plex Mono", monospace; color: var(--ink); text-decoration: none; }
+.label, nav { font-size: .88rem; color: var(--muted); }
+.source { margin-left: auto; font-size: .85rem; }
+.layout { display: grid; grid-template-columns: minmax(150px, .25fr) minmax(0, 1fr); gap: 6%; padding: 3rem 0 5rem; }
+nav { height: fit-content; position: sticky; top: 1.5rem; }
+nav a { display: block; padding: .22rem 0; }
+nav strong { display: block; margin-bottom: .65rem; color: var(--ink); }
+main { max-width: 76ch; min-width: 0; }
+h1, h2 { font-family: "Source Sans 3", system-ui, sans-serif; line-height: 1.15; }
+h1 { margin: 0; font-size: clamp(2.5rem, 5.6vw, 4.3rem); letter-spacing: -.055em; }
+h2 { margin: 0; font-size: 1.75rem; letter-spacing: -.035em; }
+.intro { font: 1.45rem/1.45 "Source Serif 4", Georgia, serif; color: var(--muted); }
+section { border-top: 1px solid var(--line); padding-top: 1.6rem; margin-top: 2rem; }
+code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .88em; overflow-wrap: anywhere; }
+pre { background: #182c25; color: #f3f8f0; padding: 1.1rem 1.3rem; border-radius: 5px; overflow-x: auto; line-height: 1.6; }
+pre code { overflow-wrap: normal; }
+li { margin-block: .35rem; }
+@media (max-width: 720px) {
+  .bar { gap: .65rem; min-height: 58px; }
+  .bar, .layout { width: 91%; }
+  .layout { display: block; padding-top: 1.2rem; }
+  nav { position: static; display: flex; flex-wrap: wrap; gap: .25rem 1rem; padding-bottom: 1.1rem; margin-bottom: 1.6rem; border-bottom: 1px solid var(--line); }
+  nav strong { width: 100%; margin: 0; }
+  nav a { padding: 0; }
+  pre { padding: .9rem; }
+}
