@@ -30,12 +30,10 @@
 
       <section id="install">
         <h2>Install</h2>
-        <p>Start with Python 3.11 or later and Git on macOS or Linux. Install the first development version from the source repository in a virtual environment.</p>
-        <pre><code>python3.11 -m venv .venv
-. .venv/bin/activate
-python -m pip install 'rctx[mcp] @ git+https://github.com/simjay/rctx.git@ece327e112c4acc218c2502777ea7ba81e0a53d0'
+        <p>Use Python 3.11 or later and Git on macOS or Linux. Install the <a href="https://pypi.org/project/remote-context/0.1.0.dev0/">development release from PyPI</a> with pipx.</p>
+        <pre><code>pipx install 'remote-context==0.1.0.dev0'
 rctx --help</code></pre>
-        <p>The <code>mcp</code> extra includes the agent server. Omit <code>[mcp]</code> for the CLI alone. The <code>rctx</code> name on PyPI belongs to another project.</p>
+        <p>For the MCP server, use <code>pipx install 'remote-context[mcp]==0.1.0.dev0'</code>. In an active virtual environment, use <code>python -m pip install 'remote-context[mcp]==0.1.0.dev0'</code>.</p>
       </section>
 
       <section id="first-memory">
