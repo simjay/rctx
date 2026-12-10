@@ -4,15 +4,22 @@ Remote Context is a transactional, searchable, shared context system for humans 
 
 [Read the RCTX documentation](https://simjay.github.io/rctx/) for installation, shared repositories, and agent setup.
 
-## Try it locally
+## Install
 
-Use Python 3.11 or later and Git on macOS or Linux. From this source checkout, create an isolated environment and an empty local memory repository.
+Use Python 3.11 or later and Git on macOS or Linux. Install the development release from PyPI with pipx.
 
 ```sh
-python3.11 -m venv /tmp/rctx-env
-. /tmp/rctx-env/bin/activate
-python -m pip install -e '.[mcp]'
+pipx install 'remote-context==0.1.0.dev0'
+rctx --help
+```
 
+For the MCP server, install `'remote-context[mcp]==0.1.0.dev0'` with pipx. The command is `rctx` for both installations. [View the release on PyPI](https://pypi.org/project/remote-context/0.1.0.dev0/).
+
+## Try it locally
+
+Create a temporary memory repository and save your first item.
+
+```sh
 demo=$(mktemp -d)
 export RCTX_HOME="$demo/client"
 git init --bare "$demo/context.git"
@@ -23,8 +30,6 @@ rctx remember team/engineering 'Use Python for small tools.' --title 'Language c
 rctx search 'small tools'
 rctx pull team/engineering
 ```
-
-The CLI alone can be installed with `python -m pip install -e .`. It has no third-party runtime dependencies. Install from this checkout during development.
 
 A search hit contains the address, revision, and snapshot. Use those values to reproduce what you read and to submit a version-checked edit.
 
