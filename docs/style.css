@@ -44,3 +44,8 @@ li { margin-block: .35rem; }
   nav a { padding: 0; }
   pre { padding: .9rem; }
 }
+@media (max-width: 420px) {
+  .bar { gap: 8px; }
+  .source-detail { display: none; }
+  .source { white-space: nowrap; }
+}
