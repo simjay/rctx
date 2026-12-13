@@ -1,98 +1,119 @@
-"""Shared application commands for shell and agent clients."""
+"""Application commands shared by the CLI and optional MCP transport."""
 
-from uuid import UUID, uuid5
-
-from .catalog import address, documents
+from . import catalog, snapshots, transactions
 from .model import decode, digest, fields, require, uid
-from .transactions import submit, validate_ops
 
 
-def write(registry, kind, target, *, tx=None, base=None, **values):
-    ns_operation = kind in ("create_namespace", "create_memory")
-    alias, ns, *item = address(target, 2 if ns_operation else 3)
-    op = {"op": kind, "namespace": ns, **{k: v for k, v in values.items() if v is not None}}
-    if item:
-        op["item_id"] = item[0]
-    return submit(registry, alias, [op], tx, base)
-
-
-def batch(registry, remote, request, *, confirm_delete=False):
-    fields(request, ["operations"], ["transaction_id", "base_snapshot", "strict_snapshot"])
-    ops = request["operations"]
-    validate_ops(ops)
+def mutate(registry, address, op, *, tx=None, strict=None, confirmed=False):
     require(
-        confirm_delete or all(op["op"] != "delete_memory" for op in ops),
-        "Confirm deletion. Prior snapshots retain the content.",
+        confirmed or op["op"] not in ("delete", "forget"), "Confirm deletion of the exact target"
     )
-    return submit(
+    alias, name, item = catalog.target(registry, address)
+    if item:
+        require(op["op"] in ("update", "delete"), "Use an explicit item operation")
+        op = {**op, "item_id": item}
+    return transactions.submit(registry, alias, name, [op], tx=tx, strict=strict)
+
+
+def batch(registry, address, request, *, confirm_delete=False):
+    alias, name, item = catalog.target(registry, address)
+    require(not item, "A batch targets one context")
+    fields(request, ["operations"], ["transaction_id", "strict_snapshot"])
+    ops = request["operations"]
+    transactions.validate(ops)
+    require(
+        all(op["op"] in ("append", "create", "update", "delete") for op in ops),
+        "Expected item operations",
+    )
+    require(confirm_delete or all(op["op"] != "delete" for op in ops), "Confirm deletion")
+    return transactions.submit(
         registry,
-        remote,
+        alias,
+        name,
         ops,
-        request.get("transaction_id"),
-        request.get("base_snapshot"),
-        request.get("strict_snapshot"),
+        tx=request.get("transaction_id"),
+        strict=request.get("strict_snapshot"),
     )
 
 
 def resolve(registry, tx, patch, approval=None):
-    """Review one conflicted item while retaining the complete original batch."""
-    uid(tx)
-    frozen_path = registry.home / "pending" / (tx + ".json")
-    evidence_path = frozen_path.with_suffix(".conflict")
-    require(frozen_path.exists() and evidence_path.exists(), "No recorded conflict", "NOT_FOUND")
-    intent, conflict = (decode(p.read_bytes()) for p in (frozen_path, evidence_path))
-    original = conflict["proposed"]
+    path = registry.home / "pending" / (uid(tx) + ".conflict")
+    require(path.is_file(), "No recorded conflict", "NOT_FOUND")
+    intent = decode(path.with_suffix(".json").read_bytes())
+    detail = decode(path.read_bytes())
+    index = detail["operation_index"]
+    current = detail["latest"]
     require(
-        original["op"] in ("update_memory", "delete_memory") and conflict["current_revision"],
-        "This resolution requires a live conflicted item",
-    )
-    fields(patch, ["expected_revision", "op"], ["title", "body", "tags", "provenance"])
-    require(
-        patch["op"] in ("update_memory", "delete_memory")
-        and patch["expected_revision"] == conflict["current_revision"],
-        "Resolution must name the reviewed live revision",
-        "APPROVAL_MISMATCH",
+        index is not None and current and "body" in current,
+        "Resolution requires a live item. Retain the intent or cancel it explicitly.",
     )
     req = intent["request"]
-    operations = []
-    for op, frozen in zip(req["operations"], intent["operations"], strict=True):
-        if frozen == original:
-            op = {"namespace": original["namespace"], "item_id": original["item_id"], **patch}
-        elif op["op"] == "create_memory":
-            op = {**op, "item_id": frozen["item_id"]}
-        operations.append(op)
-    validate_ops(operations)
+    ops = [dict(op) for op in req["ops"]]
+    fields(patch, ["op", "expected_revision"], ["body", "tags", "title"])
+    require(
+        patch["op"] in ("update", "delete") and patch["expected_revision"] == current["revision"],
+        "Resolution must name the reviewed revision",
+        "APPROVAL_MISMATCH",
+    )
+    item = detail["proposed"]["item_id"]
+    for i, op in enumerate(ops):
+        if op["op"] == "create":
+            op.setdefault("item_id", transactions.derived(tx, i))
+        if op["op"] == "update":
+            op.setdefault("item_id", intent["default_item"])
+    ops[index] = {**patch, "item_id": item}
+    transactions.validate(ops)
     proposal = {
         "supersedes": tx,
-        "remote": req["alias"],
-        "repository_id": intent["repository_id"],
-        "base_snapshot": conflict["latest_snapshot"],
+        "store": req["alias"],
+        "context": req["name"],
+        "context_id": intent["id"],
+        "reviewed_snapshot": detail["latest_snapshot"],
+        "operations": ops,
         "strict_snapshot": req["strict"],
-        "operations": operations,
     }
     binding = digest(proposal)
     if approval is None:
         return {"status": "review_required", "proposal": proposal, "approval_sha256": binding}
     require(binding == approval, "Approval differs from proposal", "APPROVAL_MISMATCH")
-    new_tx = str(uuid5(UUID(tx), binding))
-    return submit(
+    return transactions.submit(
         registry,
         req["alias"],
-        operations,
-        new_tx,
-        conflict["latest_snapshot"],
-        req["strict"],
-        actor=req["actor"],
+        req["name"],
+        ops,
+        tx=transactions.derived(tx, binding),
+        strict=req["strict"],
+        required_id=intent["id"],
         supersedes=tx,
         approval=binding,
     )
 
 
-def doctor(registry, alias, deep=False):
-    snap = registry.remote(alias).fetch()
-    return {
-        "status": "valid",
-        "snapshot": snap.head,
-        "deep": deep,
-        "documents": sum(1 for _ in documents(snap, deep=deep)),
-    }
+def history(registry, address):
+    alias, name, item = catalog.target(registry, address)
+    store = registry.store(alias)
+    cid = catalog.lookup(store, name)
+    rows = []
+    for ref, manifest in snapshots.versions(store, cid, store.head(cid)):
+        record = manifest["receipt"]
+        if not item or any(row.get("item_id") == item for row in record["results"]):
+            rows.append({"snapshot": ref, **record})
+        if len(rows) == 101:
+            break
+    require(rows, "No history", "NOT_FOUND")
+    return {"history": rows[:100], "truncated": len(rows) > 100}
+
+
+def doctor(registry, alias):
+    count = 0
+    for ctx, manifest in catalog.contexts(registry, alias):
+        count += len(
+            catalog.pull(registry, ctx["address"], at=ctx["snapshot"], all_items=True)["items"]
+        )
+    return {"status": "valid", "documents": count}
+
+
+def export(registry, address):
+    page = catalog.pull(registry, address, all_items=True)
+    bodies = [page["body"]] if "body" in page else [r["body"] for r in page["items"]]
+    return {"markdown": "\n\n".join(bodies), "snapshot": page["snapshot"]}

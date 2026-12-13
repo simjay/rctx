@@ -1,10 +1,9 @@
-"""Wire values, canonical bytes, and the unicode-word-v1 forward index."""
+"""Wire values and canonical JSON shared by the adapters and core."""
 
 import hashlib
 import json
 import re
 import unicodedata
-from collections import Counter
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -68,7 +67,7 @@ def fields(value, required, optional=()):
 def slug(value):
     require(
         isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", value),
-        "Invalid namespace or remote name",
+        "Invalid context or store name",
     )
     return value
 
@@ -78,14 +77,6 @@ def uid(value):
         require(str(UUID(value)) == value, "Expected canonical UUID")
     except (TypeError, ValueError, AttributeError) as exc:
         raise Error("INVALID_ARGUMENT", "Expected canonical UUID") from exc
-    return value
-
-
-def oid(value):
-    require(
-        isinstance(value, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value),
-        "Expected full Git object ID",
-    )
     return value
 
 
@@ -99,7 +90,6 @@ def now():
 
 def string(value, maximum, label):
     require(isinstance(value, str) and "\0" not in value, f"Invalid {label}")
-    value = value.replace("\r\n", "\n").replace("\r", "\n")
     try:
         value.encode()
     except UnicodeError as exc:
@@ -119,35 +109,5 @@ def tags(value):
     return sorted({string(tag, 64, "tag") for tag in value})
 
 
-def provenance(value):
-    require(isinstance(value, list) and len(value) <= 32, "Invalid provenance list")
-    result = []
-    for entry in value:
-        fields(entry, ["kind"], ["reference"])
-        result.append({key: string(text, 512, "provenance") for key, text in entry.items()})
-    return result
-
-
 def tokens(value):
     return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold())
-
-
-def forward(meta, body, body_oid, meta_oid):
-    terms = Counter(tokens("\n".join([meta["title"], *meta["tags"], body])))
-    require(terms, "Memory must contain searchable text")
-    payload = {"title": meta["title"], "tags": meta["tags"], "body": body}
-    index = {
-        "index_format_version": 1,
-        "analyzer_id": "unicode-word-v1",
-        "item_id": meta["item_id"],
-        "revision": meta["revision"],
-        "source": {
-            "body_blob_oid": body_oid,
-            "meta_blob_oid": meta_oid,
-            "searchable_sha256": digest(payload),
-        },
-        "document_length": terms.total(),
-        "terms": dict(terms),
-    }
-    require(len(stored(index)) <= 524288, "Index exceeds 512 KiB", "SIZE_LIMIT")
-    return index

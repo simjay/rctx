@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import catalog, service, transactions
 from .model import Error, decode, require
+from .search import search
 from .storage import Registry
 
 
@@ -25,90 +26,73 @@ class CommandParser(argparse.ArgumentParser):
 
 
 def parser():
-    root = CommandParser(prog="rctx", description="Transactional shared context in Git")
-    root.set_defaults(json=False)
-    commands = root.add_subparsers(dest="command", required=True)
-
-    def group(name):
-        return commands.add_parser(name).add_subparsers(dest="action", required=True)
-
-    remote = group("remote")
-    add = remote.add_parser("add")
-    add.add_argument("alias")
-    add.add_argument("url")
-    add.add_argument("--branch", default="main")
-    add.add_argument("--visibility", choices=("private", "public", "unknown"), default="unknown")
-    add.add_argument(
-        "--allow-write",
-        action="store_true",
-        help="authorize this repository as a write destination",
+    root = CommandParser(
+        prog="rctx",
+        description="Share versioned Markdown contexts",
+        epilog="Setup and recovery: init, rename, transaction, resolve, history, export, doctor, mcp",
     )
-    add.add_argument("--no-search", action="store_true")
-    remote.add_parser("list")
-    for name in ("init", "sync", "doctor", "reindex"):
-        command = commands.add_parser(name)
-        command.add_argument("remote")
-        if name == "doctor":
-            command.add_argument("--deep", action="store_true")
-    create = group("namespace").add_parser("create")
-    create.add_argument("target")
-    create.add_argument("--description", default="")
-    create.add_argument("--transaction-id")
-    ls = commands.add_parser("list")
-    ls.add_argument("--remote")
-    get = commands.add_parser("get")
-    get.add_argument("target")
-    get.add_argument("--at")
+    root.set_defaults(json=False)
+    commands = root.add_subparsers(
+        dest="command", required=True, metavar="{new,list,search,pull,push,forget}"
+    )
+    init = commands.add_parser("init")
+    init.add_argument("store")
+    init.add_argument("--backend", choices=["local", "git"], default="local")
+    init.add_argument("--location")
+    access = init.add_mutually_exclusive_group()
+    access.add_argument("--allow-write", action="store_true")
+    access.add_argument("--read-only", action="store_true")
+    init.add_argument("--no-search", action="store_true")
+    init.add_argument("--default", action="store_true")
+    new = commands.add_parser("new")
+    new.add_argument("target")
+    new.add_argument("--description", default="")
+    listing = commands.add_parser("list")
+    listing.add_argument("--store")
+    find = commands.add_parser("search")
+    find.add_argument("query")
+    find.add_argument("--store")
+    find.add_argument("--limit", type=int, default=10)
     pull = commands.add_parser("pull")
     pull.add_argument("target")
-    pull.add_argument("--limit", type=int, default=20)
+    pull.add_argument("--at")
     pull.add_argument("--cursor")
-    pull.add_argument("--all", action="store_true")
-    search = commands.add_parser("search")
-    search.add_argument("query")
-    search.add_argument("--remote")
-    search.add_argument("--namespace")
-    search.add_argument("--tag")
-    search.add_argument("--limit", type=int, default=10)
-    search.add_argument("--allow-partial", action="store_true")
-    for name in ("remember", "update", "forget"):
-        command = commands.add_parser(name)
-        command.add_argument("target")
-        command.add_argument("--transaction-id")
-        if name != "forget":
-            command.add_argument("--title")
-            command.add_argument("--tag", dest="tags", action="append")
-        if name == "remember":
-            command.add_argument("text")
-        else:
-            command.add_argument("--if-revision", required=True)
-            command.add_argument("--base-snapshot")
-        if name == "update":
-            command.add_argument("--text")
-        if name == "forget":
-            command.add_argument(
-                "--yes",
-                action="store_true",
-                help="delete from current view; history retains content",
-            )
+    pull.add_argument("--limit", type=int, default=20)
     push = commands.add_parser("push")
-    push.add_argument("remote")
-    push.add_argument("--file", required=True, type=Path)
-    push.add_argument("--yes", action="store_true", help="confirm deletions in the batch")
-    tx = group("transaction")
+    push.add_argument("target")
+    push.add_argument("content", nargs="?")
+    modes = push.add_mutually_exclusive_group()
+    modes.add_argument("--update", action="store_true")
+    modes.add_argument("--new-item", action="store_true")
+    modes.add_argument("--file", type=Path, help="atomic JSON batch")
+    push.add_argument("--if-revision")
+    push.add_argument("--title")
+    push.add_argument("--tag", action="append", dest="tags")
+    push.add_argument("--yes", action="store_true")
+    forget = commands.add_parser("forget")
+    forget.add_argument("target")
+    forget.add_argument("--if-revision", required=True)
+    forget.add_argument("--yes", action="store_true")
+    rename = commands.add_parser("rename")
+    rename.add_argument("target")
+    rename.add_argument("name")
+    for cmd in (new, push, forget, rename):
+        cmd.add_argument("--transaction-id")
+    for command in ("history", "export"):
+        commands.add_parser(command).add_argument("target")
+    commands.add_parser("doctor").add_argument("store")
+    tx = commands.add_parser("transaction").add_subparsers(dest="action", required=True)
     status = tx.add_parser("status")
-    status.add_argument("remote")
+    status.add_argument("store")
     status.add_argument("id")
     tx.add_parser("retry").add_argument("id")
     resolve = commands.add_parser("resolve")
     resolve.add_argument("id")
-    resolve.add_argument("--file", required=True, type=Path)
-    resolve.add_argument("--approve", metavar="SHA256")
-    commands.add_parser("history").add_argument("target")
-    export = commands.add_parser("export")
-    export.add_argument("target")
-    export.add_argument("--format", choices=["markdown"], default="markdown")
-    serve = group("mcp").add_parser("serve")
+    resolve.add_argument("--file", type=Path, required=True)
+    resolve.add_argument("--approve")
+    serve = (
+        commands.add_parser("mcp").add_subparsers(dest="action", required=True).add_parser("serve")
+    )
     serve.add_argument("--allow-write", action="store_true")
     return root
 
@@ -122,90 +106,89 @@ def json_file(path):
 
 def execute(reg, a):
     match a.command:
-        case "remote":
-            if a.action == "list":
-                return {"remotes": [reg.remote(alias).config for alias in reg.aliases()]}
-            config = reg.register(
-                a.alias, a.url, a.branch, a.visibility, a.allow_write, not a.no_search
-            )
-            return {
-                "remote": config,
-                "notice": "Repository readers can access every namespace and history. "
-                "Visibility is user-attested. Public or unknown destinations may expose all writes.",
-            }
         case "init":
-            return transactions.initialize(reg.remote(a.remote))
-        case "sync":
-            snap = reg.remote(a.remote).fetch()
-            return {"snapshot": snap.head, "repository_id": snap.id}
-        case "namespace":
-            return service.write(
-                reg, "create_namespace", a.target, description=a.description, tx=a.transaction_id
+            from .model import slug
+
+            slug(a.store)
+            require(a.backend == "local" or a.location, "Git requires --location")
+            location = a.location or reg.home / "local" / a.store
+            local = a.backend == "local"
+            if local:
+                location = Path(location).expanduser().resolve()
+            config = reg.register(
+                a.store,
+                a.backend,
+                location,
+                write=a.allow_write or (local and not a.read_only),
+                search=not a.no_search,
+                default=a.default,
+            )
+            return {"store": config, "default": reg.default()}
+        case "new":
+            return service.mutate(
+                reg, a.target, {"op": "new", "description": a.description}, tx=a.transaction_id
             )
         case "list":
-            return catalog.list_namespaces(reg, a.remote)
-        case "remember":
-            return service.write(
-                reg,
-                "create_memory",
-                a.target,
-                tx=a.transaction_id,
-                body=a.text,
-                title=a.title,
-                tags=a.tags,
-            )
-        case "update":
-            return service.write(
-                reg,
-                "update_memory",
-                a.target,
-                tx=a.transaction_id,
-                base=a.base_snapshot,
-                expected_revision=a.if_revision,
-                body=a.text,
-                title=a.title,
-                tags=a.tags,
-            )
-        case "forget":
-            require(a.yes, "Pass --yes to delete. Git history retains earlier content.")
-            return service.write(
-                reg,
-                "delete_memory",
-                a.target,
-                tx=a.transaction_id,
-                base=a.base_snapshot,
-                expected_revision=a.if_revision,
-            )
-        case "get":
-            return catalog.get(reg, a.target, a.at)
+            return catalog.list_contexts(reg, a.store)
         case "search":
-            return catalog.search(
-                reg, a.query, a.remote, a.namespace, a.tag, a.limit, a.allow_partial
-            )
+            return search(reg, a.query, a.store, limit=a.limit)
         case "pull":
-            return catalog.pull(reg, a.target, a.limit, a.cursor, a.all)
-        case "export":
-            page = catalog.pull(reg, a.target, all_items=True)
-            return {
-                "snapshot": page["snapshot"],
-                "markdown": "\n\n".join(
-                    f"# {row['title']}\n\n{row['body']}" for row in page["items"]
-                ),
-            }
-        case "doctor":
-            return service.doctor(reg, a.remote, a.deep)
-        case "reindex":
-            return transactions.reindex(reg, a.remote)
+            return catalog.pull(reg, a.target, a.limit, a.cursor, a.at)
         case "push":
-            return service.batch(reg, a.remote, json_file(a.file), confirm_delete=a.yes)
+            if a.file:
+                require(
+                    a.content is None
+                    and a.if_revision is None
+                    and a.title is None
+                    and a.tags is None,
+                    "Batch content and preconditions belong in the JSON request",
+                )
+                request = json_file(a.file)
+                if a.transaction_id:
+                    require(
+                        isinstance(request, dict)
+                        and request.get("transaction_id", a.transaction_id) == a.transaction_id,
+                        "Batch transaction IDs disagree",
+                    )
+                    request["transaction_id"] = a.transaction_id
+                return service.batch(reg, a.target, request, confirm_delete=a.yes)
+            require(a.content is not None, "Supply Markdown content")
+            require(a.update == bool(a.if_revision), "Updates require --update and --if-revision")
+            op = {
+                "op": "update" if a.update else "create" if a.new_item else "append",
+                "body": a.content,
+            }
+            for field in ("title", "tags"):
+                if getattr(a, field) is not None:
+                    op[field] = getattr(a, field)
+            if a.update:
+                op["expected_revision"] = a.if_revision
+            return service.mutate(reg, a.target, op, tx=a.transaction_id)
+        case "forget":
+            _, _, item = catalog.target(reg, a.target)
+            return service.mutate(
+                reg,
+                a.target,
+                {"op": "delete" if item else "forget", "expected_revision": a.if_revision},
+                tx=a.transaction_id,
+                confirmed=a.yes,
+            )
+        case "rename":
+            return service.mutate(
+                reg, a.target, {"op": "rename", "name": a.name}, tx=a.transaction_id
+            )
+        case "history":
+            return service.history(reg, a.target)
+        case "export":
+            return service.export(reg, a.target)
+        case "doctor":
+            return service.doctor(reg, a.store)
         case "transaction":
-            if a.action == "status":
-                return transactions.status(reg.remote(a.remote), a.id)
-            return transactions.retry(reg, a.id)
+            if a.action == "retry":
+                return transactions.retry(reg, a.id)
+            return transactions.status(reg, a.store, a.id)
         case "resolve":
             return service.resolve(reg, a.id, json_file(a.file), a.approve)
-        case "history":
-            return transactions.history(reg, a.target)
         case "mcp":
             from .mcp_server import serve
 
@@ -215,6 +198,7 @@ def execute(reg, a):
 
 EXIT = {
     "INVALID_ARGUMENT": 2,
+    "AMBIGUOUS_TARGET": 2,
     "EMPTY_QUERY": 2,
     "SIZE_LIMIT": 2,
     "NOT_FOUND": 3,
@@ -223,11 +207,13 @@ EXIT = {
     "READ_DISABLED": 5,
     "PUSH_REJECTED": 5,
     "GIT_ERROR": 6,
-    "GIT_UNAVAILABLE": 6,
     "RETRY_EXHAUSTED": 6,
     "OUTCOME_UNKNOWN": 7,
     "REPOSITORY_INVALID": 8,
-    "INDEX_INVALID": 8,
+    "UNSUPPORTED_FORMAT": 8,
+    "UNSUPPORTED_BACKEND": 8,
+    "ACCESS_DENIED": 5,
+    "TRANSPORT_ERROR": 6,
     "HISTORY_CHANGED": 8,
     "DUPLICATE_REMOTE": 8,
     "IDEMPOTENCY_MISMATCH": 9,
