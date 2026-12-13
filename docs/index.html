@@ -31,10 +31,10 @@
 
       <section id="install">
         <h2>Install</h2>
-        <p>Install this prerelease from the project checkout with Python 3.11 or later. The Git backend also requires Git.</p>
-        <pre><code>python -m pip install .
+        <p>Install the <a href="https://pypi.org/project/remote-context/0.1.0.dev1/">prerelease from PyPI</a> with pipx and Python 3.11 or later. The Git backend also requires Git.</p>
+        <pre><code>pipx install 'remote-context==0.1.0.dev1'
 rctx --help</code></pre>
-        <p>For optional MCP support, install <code>'.[mcp]'</code> in the same environment.</p>
+        <p>For optional MCP support, use <code>pipx install 'remote-context[mcp]==0.1.0.dev1'</code>.</p>
       </section>
 
       <section id="first-memory">

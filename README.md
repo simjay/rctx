@@ -4,10 +4,10 @@ RCTX shares versioned Markdown between humans and agents. Each named context has
 
 ## Try it
 
-Install this prerelease checkout with Python 3.11 or newer. Git is needed for the Git backend.
+Install the prerelease with pipx and Python 3.11 or newer. Git is needed for the Git backend.
 
 ```sh
-python -m pip install .
+pipx install 'remote-context==0.1.0.dev1'
 rctx init personal --backend local
 rctx new grocery-shopping
 rctx push grocery-shopping 'Buy milk'
@@ -53,6 +53,6 @@ Use `history ADDRESS`, `export ADDRESS`, `doctor STORE`, and `rename CONTEXT NEW
 
 ## Agent and developer setup
 
-Install the packaged [rctx skill](skills/rctx/SKILL.md) in your agent's skill directory. The wheel includes it under `share/rctx/skills/rctx`. For an MCP client, install `.[mcp]` and launch `rctx mcp serve` over stdio. Add `--allow-write` to expose mutation tools for writable registrations.
+Install the packaged [rctx skill](skills/rctx/SKILL.md) in your agent's skill directory. The wheel includes it under `share/rctx/skills/rctx`. For an MCP client, install `'remote-context[mcp]==0.1.0.dev1'` with pipx and launch `rctx mcp serve` over stdio. Add `--allow-write` to expose mutation tools for writable registrations.
 
 See the [product requirements](docs/RCTX_PRD.md), [storage and transaction specification](docs/RCTX_TECH_SPEC.md), and [release guide](docs/releasing.md). Run `python -m unittest discover -s tests -v` from an installed checkout. Run `python scripts/extended_checks.py` for retrieval and concurrency measurements.
