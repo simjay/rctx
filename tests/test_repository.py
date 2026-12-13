@@ -1,392 +1,305 @@
-import shutil
+"""Run the same transaction and adapter invariants against both real stores."""
+
 import subprocess
+import sys
 import tempfile
-import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
-from rctx import catalog, service, transactions
-from rctx.model import Error, new_id
-from rctx.storage import Registry, Remote, git
+from rctx import catalog, service, snapshots, transactions
+from rctx.git_store import git
+from rctx.model import Error, new_id, stored
+from rctx.search import search
+from rctx.storage import Registry
 
 
-class RepositoryTest(unittest.TestCase):
+class AdapterContract:
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.url = self.root / "shared.git"
-        git("init", "--bare", "--template=", str(self.url))
-        self.a, self.b = (Registry(self.root / name) for name in ("a", "b"))
-        for reg in (self.a, self.b):
-            reg.register("team", str(self.url), write=True)
-        transactions.initialize(self.a.remote("team"))
-        self.ns = "team/notes"
-        service.write(self.a, "create_namespace", self.ns)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        location = self.root / "shared"
+        if self.kind == "git":
+            git("init", "--bare", "--template=", str(location))
+        self.reg = Registry(self.root / "a")
+        self.b = Registry(self.root / "b")
+        for reg in (self.reg, self.b):
+            reg.register("team", self.kind, location, write=True)
+        self.new = service.mutate(self.reg, "notes", {"op": "new"})
+        self.cid = self.new["context_id"]
+        self.store = self.reg.store("team")
 
-    def add(self, text="initial body", reg=None, **kwargs):
-        return service.write(reg or self.a, "create_memory", self.ns, body=text, **kwargs)
-
-    def update(self, row, text, reg=None, **kwargs):
-        return service.write(
-            reg or self.a,
-            "update_memory",
-            row["address"],
-            body=text,
-            expected_revision=row["revision"],
-            **kwargs,
+    def write(self, op, reg=None, **kwargs):
+        return service.mutate(
+            reg or self.reg, "notes", op, confirmed=op["op"] == "delete", **kwargs
         )
 
-    def race(self, first, second):
-        barrier = threading.Barrier(2)
-        seen = threading.local()
-        publish = Remote.publish
+    def test_same_slot_has_one_winner_and_independent_context(self):
+        other = service.mutate(self.reg, "other", {"op": "new"})
+        old = self.store.head(self.cid)
+        barrier = Barrier(5)
 
-        def synchronized(client, commit):
-            if not getattr(seen, "arrived", False):
-                seen.arrived = True
-                barrier.wait(timeout=10)
-            return publish(client, commit)
+        def compete(i):
+            state = snapshots.snapshot(self.store, self.cid, old)
+            state["parent"] = old.ref
+            state["description"] = str(i)
+            barrier.wait()
+            return self.store.publish(self.cid, old, stored(state), {})
 
-        def outcome(fn):
-            try:
-                return fn()
-            except Error as exc:
-                return exc
+        with ThreadPoolExecutor(5) as pool:
+            self.assertEqual(sum(pool.map(compete, range(5))), 1)
+        self.assertEqual(self.store.head(other["context_id"]).ref, other["published_snapshot"])
+        self.assertEqual(snapshots.snapshot(self.store, self.cid, old)["description"], "")
 
-        with patch.object(Remote, "publish", synchronized), ThreadPoolExecutor(2) as pool:
-            return list(pool.map(outcome, [first, second]))
+    def test_atomic_batch_conflict_resolution_and_intervening_edit(self):
+        a, b = service.batch(
+            self.reg,
+            "notes",
+            {"operations": [{"op": "create", "body": "A"}, {"op": "create", "body": "B"}]},
+        )["results"]
 
-    def test_independent_add_and_update_races(self):
-        adds = self.race(lambda: self.add("one"), lambda: self.add("two", self.b))
-        rows = [out["results"][0] for out in adds]
-        updates = self.race(
-            lambda: self.update(rows[0], "first"), lambda: self.update(rows[1], "second", self.b)
-        )
-        self.assertTrue(all(out["status"] == "committed" for out in updates))
-        self.assertEqual(
-            {r["body"] for r in catalog.pull(self.a, self.ns)["items"]}, {"first", "second"}
-        )
-        self.assertEqual(service.doctor(self.b, "team", deep=True)["documents"], 2)
+        def update(row, body):
+            return {
+                "op": "update",
+                "item_id": row["item_id"],
+                "expected_revision": row["revision"],
+                "body": body,
+            }
 
-    def test_same_item_conflict_approval_and_intervening_write(self):
-        made = self.add()
-        row = made["results"][0]
-        results = self.race(
-            lambda: self.update(row, "one", base=made["published_snapshot"]),
-            lambda: self.update(row, "two", self.b, base=made["published_snapshot"]),
-        )
-        conflicts = [v for v in results if isinstance(v, Error)]
-        self.assertEqual(len(conflicts), 1)
-        conflict = conflicts[0]
-        self.assertEqual(conflict.code, "VERSION_CONFLICT")
-        self.assertEqual(conflict.details["base"]["body"], "initial body")
-        reg = self.a if isinstance(results[0], Error) else self.b
-        tx, latest = conflict.details["transaction_id"], conflict.details["remote"]
-        change = {
-            "op": "update_memory",
-            "expected_revision": latest["revision"],
-            "body": "approved",
-        }
-        review = service.resolve(reg, tx, change)
+        newer = self.write(update(a, "A2"))["results"][0]
+        tx = new_id()
+        req = {"operations": [update(a, "proposal"), update(b, "B2")], "transaction_id": tx}
+        with self.assertRaises(Error) as err:
+            service.batch(self.b, "notes", req)
+        self.assertEqual(err.exception.details["base"]["body"], "A")
+        self.assertEqual(err.exception.details["latest"]["body"], "A2")
+        self.assertEqual(catalog.pull(self.b, b["address"])["body"], "B")
+        fix = {"op": "update", "expected_revision": newer["revision"], "body": "reviewed"}
+        preview = service.resolve(self.b, tx, fix)
         with self.assertRaisesRegex(Error, "Approval differs"):
-            service.resolve(reg, tx, {**change, "body": "different"}, review["approval_sha256"])
-        self.update(latest, "newer")
-        with self.assertRaises(Error) as stale:
-            service.resolve(reg, tx, change, review["approval_sha256"])
-        self.assertEqual(stale.exception.code, "VERSION_CONFLICT")
-        self.assertEqual(catalog.get(self.a, row["address"])["body"], "newer")
+            service.resolve(self.b, tx, {**fix, "body": "changed"}, preview["approval_sha256"])
+        newest = self.write(update(newer, "A3"))["results"][0]
+        with self.assertRaises(Error) as race:
+            service.resolve(self.b, tx, fix, preview["approval_sha256"])
+        self.assertEqual(race.exception.details["latest"]["body"], "A3")
+        successor = race.exception.details["transaction_id"]
+        fix["expected_revision"] = newest["revision"]
+        approval = service.resolve(self.b, successor, fix)["approval_sha256"]
+        service.resolve(self.b, successor, fix, approval)
+        self.assertEqual(catalog.pull(self.b, b["address"])["body"], "B2")
 
-    def test_batch_conflict_then_approved_atomic_resolution(self):
-        made = self.add()
-        old = made["results"][0]
-        latest = self.update(old, "team update")["results"][0]
-        tx = new_id()
-        request = {
-            "transaction_id": tx,
-            "base_snapshot": made["published_snapshot"],
-            "operations": [
-                {"op": "create_memory", "namespace": "notes", "body": "sidecar"},
-                {
-                    "op": "update_memory",
-                    "namespace": "notes",
-                    "item_id": old["item_id"],
-                    "expected_revision": old["revision"],
-                    "body": "my update",
-                },
-            ],
-        }
-        with self.assertRaises(Error):
-            service.batch(self.a, "team", request)
-        self.assertEqual(catalog.search(self.b, "sidecar")["hits"], [])
-        change = {"op": "update_memory", "expected_revision": latest["revision"], "body": "merged"}
-        approval = service.resolve(self.a, tx, change)["approval_sha256"]
-        result = service.resolve(self.a, tx, change, approval)
-        self.assertEqual(len(result["results"]), 2)
-        self.assertEqual(catalog.get(self.b, old["address"])["body"], "merged")
-        self.assertEqual(len(catalog.search(self.b, "sidecar")["hits"]), 1)
-        replay = service.resolve(self.a, tx, change, approval)
-        self.assertEqual(replay["published_snapshot"], result["published_snapshot"])
-
-    def test_snapshot_and_token_aba_and_tombstone(self):
-        first = self.add("orchid", title="color")
-        row = first["results"][0]
-        hit = catalog.search(self.b, "orchid")["hits"][0]
-        other = self.update(row, "blue")["results"][0]
-        restored = self.update(other, "orchid")["results"][0]
-        self.assertNotEqual(restored["revision"], row["revision"])
-        with self.assertRaises(Error):
-            self.update(row, "stale revision")
-        results = self.race(
-            lambda: self.update(restored, "third"),
-            lambda: service.write(
-                self.b, "delete_memory", row["address"], expected_revision=restored["revision"]
-            ),
-        )
-        self.assertEqual(sum(isinstance(v, Error) for v in results), 1)
-        if not isinstance(results[0], Error):
-            service.write(
-                self.a,
-                "delete_memory",
-                row["address"],
-                expected_revision=results[0]["results"][0]["revision"],
-            )
-        with self.assertRaises(Error) as exc:
-            self.add(item_id=row["item_id"])
-        self.assertEqual(exc.exception.code, "VERSION_CONFLICT")
-        self.assertFalse(catalog.search(self.a, "orchid")["hits"])
-        self.assertEqual(catalog.get(self.a, hit["address"], hit["snapshot"])["body"], "orchid")
-        self.assertIsNone(transactions.history(self.a, row["address"])["history"][0]["revision"])
-
-    def test_receipt_recovers_before_and_after_uncertain_push(self):
-        original = Remote.publish
-        for after in (False, True):
-            attempts = []
-
-            def uncertain(client, commit, attempts=attempts, after=after):
-                attempts.append(commit)
-                if len(attempts) > 1:
-                    return original(client, commit)
-                if after:
-                    self.assertEqual(original(client, commit), "accepted")
-                return "unknown"
-
+    def test_disconnect_before_and_after_publication(self):
+        for accepted in (True, False):
             tx = new_id()
-            with patch.object(Remote, "publish", uncertain):
-                result = self.add(tx=tx)
-            self.add("advance")
-            replay = self.add(tx=tx, reg=self.b)
-            self.assertEqual(replay["published_snapshot"], result["published_snapshot"])
-            self.assertTrue(replay["already_committed"])
-            with self.assertRaises(Error) as mismatch:
-                self.add("changed payload", tx=tx)
-            self.assertEqual(mismatch.exception.code, "IDEMPOTENCY_MISMATCH")
+            op = {"op": "append", "body": str(accepted)}
+            original = self.store.publish
 
-    def test_uncertain_disconnect_and_retry_after_restart(self):
-        original = Remote.publish
-        tx = new_id()
+            def disconnect(*args, accepted=accepted, original=original):
+                if accepted:
+                    original(*args)
+                raise Error("OUTCOME_UNKNOWN", "connection dropped")
 
-        def disconnect(client, commit):
-            original(client, commit)
-            self.url.rename(self.root / "disconnected.git")
-            return "unknown"
-
-        with patch.object(Remote, "publish", disconnect), self.assertRaises(Error) as exc:
-            self.add(tx=tx)
-        self.assertEqual(exc.exception.code, "OUTCOME_UNKNOWN")
-        (self.root / "disconnected.git").rename(self.url)
-        result = transactions.retry(Registry(self.a.home), tx)
-        self.assertTrue(result["already_committed"])
-        self.assertEqual(len(catalog.pull(self.b, self.ns)["items"]), 1)
-
-    def test_same_id_and_same_namespace_races(self):
-        tx = new_id()
-        replay = self.race(lambda: self.add(tx=tx), lambda: self.add(tx=tx, reg=self.b))
-        self.assertEqual(replay[0]["published_snapshot"], replay[1]["published_snapshot"])
-        namespace = "team/other"
-        results = self.race(
-            lambda: service.write(self.a, "create_namespace", namespace),
-            lambda: service.write(self.b, "create_namespace", namespace),
-        )
-        self.assertEqual(
-            sum(isinstance(v, Error) and v.code == "VERSION_CONFLICT" for v in results), 1
-        )
-
-    def test_strict_read_cursor_and_rebuild_from_git(self):
-        old = self.add("first")
-        self.add("second")
-        page = catalog.pull(self.a, self.ns, 1)
-        self.add("third")
-        next_page = catalog.pull(self.b, self.ns, 1, page["next_cursor"])
-        self.assertEqual(next_page["snapshot"], page["snapshot"])
-        self.assertIsNone(next_page["next_cursor"])
-        request = {
-            "strict_snapshot": old["published_snapshot"],
-            "operations": [{"op": "create_memory", "namespace": "notes", "body": "stale search"}],
-        }
-        with self.assertRaises(Error) as exc:
-            service.batch(self.b, "team", request)
-        self.assertEqual(exc.exception.code, "VERSION_CONFLICT")
-        shutil.rmtree(self.a.remote("team").cache)
-        self.assertEqual(service.doctor(self.a, "team", True)["documents"], 3)
-        self.assertEqual(
-            transactions.status(self.a.remote("team"), old["transaction_id"])["published_snapshot"],
-            old["published_snapshot"],
-        )
-
-    def test_corruption_repair_and_source_guard(self):
-        made = self.add()
-        row = made["results"][0]
-        remote = self.a.remote("team")
-        path = catalog.base_path("notes", row["item_id"])
-
-        def edit(name, data):
-            snap = remote.fetch()
-            remote.publish(
-                remote.candidate(snap.head, {path + "/" + name: remote.blob(data)}, "manual edit")
-            )
-
-        edit("index.json", b"{}")
-        with self.assertRaises(Error):
-            catalog.search(self.b, "body")
-        transactions.reindex(self.a, "team")
-        self.assertEqual(catalog.get(self.a, row["address"])["revision"], row["revision"])
-        edit("memory.md", b"outside RCTX")
-        with self.assertRaises(Error):
-            transactions.reindex(self.a, "team")
-        with self.assertRaises(Error):
-            service.doctor(self.b, "team", True)
-
-    def test_repair_race_never_publishes_outdated_terms(self):
-        row = self.add()["results"][0]
-        client = self.a.remote("team")
-        snap = client.fetch()
-        path = catalog.base_path("notes", row["item_id"])
-        op = {
-            "op": "reindex_memory",
-            "namespace": "notes",
-            "item_id": row["item_id"],
-            "expected_revision": row["revision"],
-            "body_oid": snap.tree[path + "/memory.md"][0],
-            "meta_oid": snap.tree[path + "/meta.json"][0],
-        }
-        results = self.race(
-            lambda: transactions.submit(self.a, "team", [op], maintenance=True),
-            lambda: self.update(row, "replacement", self.b),
-        )
-        self.assertTrue(
-            all(not isinstance(v, Error) or v.code == "VERSION_CONFLICT" for v in results)
-        )
-        self.assertEqual(
-            catalog.search(self.a, "replacement")["hits"][0]["address"], row["address"]
-        )
-        service.doctor(self.a, "team", True)
-
-    def test_fail_closed_partial_and_duplicate_scope(self):
-        self.add("unique")
-        self.a.register("second", str(self.url))
-        with self.assertRaises(Error) as dup:
-            catalog.search(self.a, "unique")
-        self.assertEqual(dup.exception.code, "DUPLICATE_REMOTE")
-        self.a.register("offline", str(self.root))
-        with self.assertRaises(Error):
-            catalog.search(self.a, "unique")
-        partial = catalog.search(self.a, "unique", allow_partial=True)
-        self.assertFalse(partial["complete"])
-        self.assertEqual(len(partial["hits"]), 1)
-        self.assertIn("offline", {e["remote"] for e in partial["errors"]})
-
-    def test_receive_pack_race_and_policy_statuses(self):
-        remote = self.a.remote("team")
-        for reason in (
-            "failed to update ref",
-            "incorrect old value provided",
-            "reference already exists",
-            "pre-receive hook declined",
-        ):
-            output = f"!\tHEAD:refs/heads/main\t[remote rejected] ({reason})\nDone\n".encode()
-            result = subprocess.CompletedProcess([], 1, stdout=output)
-            with self.subTest(reason=reason), patch.object(remote, "run", return_value=result):
-                if reason == "pre-receive hook declined":
-                    with self.assertRaises(Error) as exc:
-                        remote.publish("fixture")
-                    self.assertEqual(exc.exception.code, "PUSH_REJECTED")
+            with (
+                patch.object(self.reg, "store", return_value=self.store),
+                patch.object(self.store, "publish", side_effect=disconnect),
+                patch.dict("os.environ", RCTX_RETRY_LIMIT="1"),
+            ):
+                if accepted:
+                    self.assertTrue(self.write(op, tx=tx)["already_committed"])
                 else:
-                    self.assertEqual(remote.publish("fixture"), "raced")
+                    with self.assertRaises(Error) as lost:
+                        self.write(op, tx=tx)
+                    self.assertEqual(lost.exception.code, "OUTCOME_UNKNOWN")
+            replay = transactions.retry(Registry(self.reg.home), tx)
+            self.assertEqual(
+                replay["published_snapshot"],
+                transactions.status(self.b, "team", tx)["published_snapshot"],
+            )
+            self.assertTrue(self.write(op, self.b, tx=tx)["already_committed"])
+            with self.assertRaises(Error) as mismatch:
+                self.write({**op, "body": "different"}, self.b, tx=tx)
+            self.assertEqual(mismatch.exception.code, "IDEMPOTENCY_MISMATCH")
+        self.assertEqual(catalog.pull(self.b, "notes")["items"][0]["body"], "True\nFalse")
 
-    def test_branch_rewrite_and_server_policy(self):
-        tip = self.a.remote("team").fetch().head
-        self.add()
-        self.b.remote("team").fetch()
-        git("update-ref", "refs/heads/main", tip, repo=self.url)
-        with self.assertRaises(Error) as rewritten:
-            self.b.remote("team").fetch()
-        self.assertEqual(rewritten.exception.code, "HISTORY_CHANGED")
-        git("symbolic-ref", "HEAD", "refs/heads/main", repo=self.url)
-        git("config", "core.bare", "false", repo=self.url)
-        git("config", "receive.denyCurrentBranch", "refuse", repo=self.url)
-        fresh = Registry(self.root / "fresh")
-        fresh.register("team", str(self.url), write=True)
-        with self.assertRaises(Error) as denied:
-            self.add(reg=fresh)
-        self.assertEqual(denied.exception.code, "PUSH_REJECTED")
-        git("update-ref", "-d", "refs/heads/main", repo=self.url)
-        with self.assertRaises(Error):
-            transactions.initialize(self.a.remote("team"))
-
-    def test_receipts_follow_local_alias_and_global_ranking_uses_both_remotes(self):
-        made = self.add("first term", title="rare")
-        self.b.register("colleagues", str(self.url), write=True)
-        replay = service.write(
-            self.b,
-            "create_memory",
-            "colleagues/notes",
-            body="first term",
-            title="rare",
-            tx=made["transaction_id"],
+    def test_delete_reuse_rename_and_stale_writer(self):
+        row = self.write({"op": "append", "body": "keep history"})["results"][0]
+        pending = new_id()
+        with (
+            patch.object(self.reg, "store", return_value=self.store),
+            patch.object(self.store, "publish", return_value=False),
+            patch.dict("os.environ", RCTX_RETRY_LIMIT="1"),
+            self.assertRaises(Error),
+        ):
+            self.write({"op": "append", "body": "stale"}, tx=pending)
+        service.mutate(self.b, "notes", {"op": "rename", "name": "renamed"})
+        revision = catalog.pull(self.b, "renamed")["revision"]
+        service.mutate(
+            self.b, "renamed", {"op": "forget", "expected_revision": revision}, confirmed=True
         )
-        self.assertEqual(replay["published_snapshot"], made["published_snapshot"])
-        self.assertTrue(replay["results"][0]["address"].startswith("colleagues/notes/"))
-        second = self.root / "other.git"
-        git("init", "--bare", "--template=", str(second))
-        self.a.register("other", str(second), write=True)
-        transactions.initialize(self.a.remote("other"))
-        service.write(self.a, "create_namespace", "other/notes")
-        service.write(self.a, "create_memory", "other/notes", body="second term", title="common")
-        combined = catalog.search(self.a, "term rare")
-        self.assertEqual(combined["corpus_documents"], 2)
-        self.assertEqual(combined["hits"][0]["address"], made["results"][0]["address"])
-        self.assertEqual(set(combined["snapshots"]), {"team", "other"})
-        self.assertEqual(len(catalog.search(self.a, "term", namespace="other/notes")["hits"]), 1)
+        self.assertEqual(
+            catalog.pull(self.b, "renamed", at=revision)["items"][0]["revision"], row["revision"]
+        )
+        for name in ("notes", "renamed"):
+            service.mutate(self.b, name, {"op": "new"})
+        with self.assertRaises(Error) as stale:
+            transactions.retry(self.reg, pending)
+        self.assertEqual(stale.exception.code, "VERSION_CONFLICT")
+        self.assertEqual(catalog.pull(self.b, "notes")["items"], [])
 
-    def test_managed_symlink_and_read_only_remote(self):
-        readonly = Registry(self.root / "reader")
-        readonly.register("team", str(self.url))
-        with self.assertRaises(Error) as exc:
-            self.add(reg=readonly)
-        self.assertEqual(exc.exception.code, "WRITE_DISABLED")
-        remote = self.a.remote("team")
-        snap = remote.fetch()
-        with tempfile.TemporaryDirectory() as temporary:
-            env = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
-            remote.run("read-tree", snap.head, extra=env)
-            blob = remote.blob(b"untrusted-target")
-            remote.run(
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                f"120000,{blob},namespaces/notes/link",
-                extra=env,
+    def test_atomic_compatible_retry_and_pinned_cursor(self):
+        barrier = Barrier(2)
+        original = self.store.publish
+
+        def race(*args):
+            if args[1].ref == self.new["published_snapshot"]:
+                barrier.wait(timeout=20)
+            return original(*args)
+
+        with (
+            patch.object(self.reg, "store", return_value=self.store),
+            patch.object(self.store, "publish", side_effect=race),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            rows = list(
+                pool.map(
+                    lambda v: self.write({"op": "create", "body": v})["results"][0], ["A", "B"]
+                )
             )
-            tree = remote.run("write-tree", extra=env).stdout.decode().strip()
-            commit = (
-                remote.run("commit-tree", tree, "-p", snap.head, "-m", "fixture")
-                .stdout.decode()
-                .strip()
+        first = catalog.pull(self.reg, "notes", limit=1)
+        self.write({"op": "append", "body": "C"})
+        second = catalog.pull(self.reg, "notes", cursor=first["next_cursor"])
+        self.assertEqual(second["snapshot"], first["snapshot"])
+        self.assertEqual({first["items"][0]["body"], second["items"][0]["body"]}, {"A", "B"})
+        self.assertEqual(
+            {r["address"] for r in rows},
+            {first["items"][0]["address"], second["items"][0]["address"]},
+        )
+        with self.assertRaises(Error):
+            service.batch(
+                self.reg,
+                "notes",
+                {"operations": [{"op": "create", "context": "other", "body": "x"}]},
             )
-            self.assertEqual(remote.publish(commit), "accepted")
-        with self.assertRaises(Error) as exc:
-            catalog.search(self.b, "anything")
-        self.assertEqual(exc.exception.code, "REPOSITORY_INVALID")
+
+    def test_metadata_search_preserves_markdown_and_checks_policy(self):
+        service.mutate(self.reg, "grocery-shopping", {"op": "new"})
+        self.assertEqual(
+            search(self.reg, "grocerry")["hits"][0]["address"], "team/grocery-shopping"
+        )
+        text = "# title\r\n\r\n  kumquat  \r\n"
+        row = self.write({"op": "create", "body": text, "title": "weekly_menu", "tags": ["food"]})[
+            "results"
+        ][0]
+        with patch("rctx.catalog.read_body", side_effect=AssertionError("search read a body")):
+            self.assertEqual(search(self.reg, "kumquat")["hits"], [])
+            self.assertEqual(search(self.reg, "weekly menu")["hits"][0]["address"], row["address"])
+        self.assertEqual(catalog.pull(self.b, row["address"])["body"], text)
+        self.b.register("reader", self.kind, self.root / "shared", write=False, search=False)
+        with self.assertRaises(Error) as denied:
+            service.mutate(self.b, "reader/notes", {"op": "append", "body": "x"})
+        self.assertEqual(denied.exception.code, "WRITE_DISABLED")
+
+    def test_process_exit_before_and_after_publish(self):
+        child = """
+import os, sys
+from unittest.mock import patch
+from rctx import service
+from rctx.storage import Registry
+reg = Registry(sys.argv[1])
+backend = reg.store("team")
+publish = backend.publish
+def interrupt(*args):
+    if sys.argv[3]=="after":
+        publish(*args)
+    os._exit(73)
+with patch.object(reg,"store",return_value=backend), patch.object(backend,"publish",side_effect=interrupt):
+    service.mutate(reg,"notes",{"op":"append","body":sys.argv[3]},tx=sys.argv[2])
+"""
+        for when in ("before", "after"):
+            tx = new_id()
+            exit_status = subprocess.run(
+                [sys.executable, "-c", child, str(self.reg.home), tx, when], check=False, timeout=45
+            )
+            self.assertEqual(exit_status.returncode, 73)
+            result = transactions.retry(self.reg, tx)
+            self.assertEqual(result["already_committed"], when == "after")
+        self.assertEqual(catalog.pull(self.reg, "notes")["items"][0]["body"], "before\nafter")
+
+    def test_default_append_fences_replacement(self):
+        first = self.write({"op": "append", "body": "base"})["results"][0]
+        pending = new_id()
+        with (
+            patch.object(self.reg, "store", return_value=self.store),
+            patch.object(self.store, "publish", return_value=False),
+            patch.dict("os.environ", RCTX_RETRY_LIMIT="1"),
+            self.assertRaises(Error),
+        ):
+            self.write({"op": "append", "body": "later"}, tx=pending)
+        self.write(
+            {"op": "update", "expected_revision": first["revision"], "body": "replacement"}, self.b
+        )
+        with self.assertRaises(Error) as conflict:
+            transactions.retry(self.reg, pending)
+        self.assertEqual(conflict.exception.details["base"]["body"], "base")
+        self.assertEqual(conflict.exception.details["latest"]["body"], "replacement")
+
+    def test_name_race_and_metadata_tie(self):
+        with ThreadPoolExecutor(2) as pool:
+
+            def create(reg):
+                try:
+                    return service.mutate(reg, "same", {"op": "new"})["status"]
+                except Error as exc:
+                    return exc.code
+
+            self.assertCountEqual(
+                list(pool.map(create, [self.reg, self.b])), ["committed", "VERSION_CONFLICT"]
+            )
+        for _ in range(2):
+            self.write({"op": "create", "body": "text", "title": "duplicated"})
+        hits = search(self.reg, "duplicated")["hits"]
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits, sorted(hits, key=lambda r: r["address"]))
+        with self.assertRaises(Error):
+            service.mutate(self.reg, "samee", {"op": "append", "body": "typo"})
+
+    def test_exact_shorthand_and_ambiguous_store_name(self):
+        result = self.write({"op": "append", "body": "original"})["results"][0]
+        self.assertEqual(catalog.pull(self.reg, "notes/" + result["item_id"])["body"], "original")
+        service.mutate(self.reg, "team", {"op": "new"})
+        with self.assertRaises(Error) as ambiguous:
+            catalog.pull(self.reg, "team/" + result["item_id"])
+        self.assertEqual(ambiguous.exception.code, "AMBIGUOUS_TARGET")
+
+    def test_deleted_item_conflict_and_immutable_history(self):
+        result = self.write({"op": "append", "body": "first"})
+        row = result["results"][0]
+        delete = {"op": "delete", "item_id": row["item_id"], "expected_revision": row["revision"]}
+        self.write(delete)
+        with self.assertRaises(Error) as err:
+            self.write({**delete, "op": "update", "body": "lost"})
+        self.assertIsNone(err.exception.details["latest"])
+        self.assertEqual(err.exception.details["base"]["body"], "first")
+        self.assertEqual(
+            catalog.pull(self.b, row["address"], at=result["published_snapshot"])["body"], "first"
+        )
+
+
+class LocalTest(AdapterContract, unittest.TestCase):
+    kind = "local"
+
+
+class GitTest(AdapterContract, unittest.TestCase):
+    kind = "git"
+
+    def test_ref_rewind_detected(self):
+        original = self.store.head(self.cid)
+        self.write({"op": "append", "body": "published"})
+        self.store.head(self.cid)
+        git("update-ref", "refs/heads/rctx/" + self.cid, original.token, repo=self.root / "shared")
+        with self.assertRaises(Error) as changed:
+            self.store.head(self.cid)
+        self.assertEqual(changed.exception.code, "HISTORY_CHANGED")

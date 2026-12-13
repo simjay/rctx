@@ -9,8 +9,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from rctx.git_store import git
 from rctx.model import new_id
-from rctx.storage import git
 
 
 class InterfaceTest(unittest.TestCase):
@@ -21,9 +21,8 @@ class InterfaceTest(unittest.TestCase):
         self.env = {**os.environ, "RCTX_HOME": str(self.root / "client")}
         repo = self.root / "remote.git"
         git("init", "--bare", "--template=", str(repo))
-        self.cli("remote", "add", "example", str(repo), "--allow-write")
-        self.cli("init", "example")
-        self.cli("namespace", "create", "example/notes")
+        self.cli("init", "example", "--backend", "git", "--location", str(repo), "--allow-write")
+        self.cli("new", "example/notes")
 
     def cli(self, *args, code=0):
         result = subprocess.run(
@@ -40,7 +39,7 @@ class InterfaceTest(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             results = list(
                 pool.map(
-                    lambda n: self.cli("remember", "example/notes", n),
+                    lambda n: self.cli("push", "example/notes", n, "--new-item"),
                     ["first shared", "second shared"],
                 )
             )
@@ -48,9 +47,7 @@ class InterfaceTest(unittest.TestCase):
         hit = results[0]["results"][0]
         self.cli("forget", hit["address"], "--if-revision", hit["revision"], code=2)
         self.cli("forget", hit["address"], "--if-revision", hit["revision"], "--yes")
-        self.assertEqual(
-            len(self.cli("search", "shared", "--namespace", "example/notes")["hits"]), 1
-        )
+        self.assertEqual(len(self.cli("search", "shared", "--store", "example")["hits"]), 1)
 
     @unittest.skipUnless(importlib.util.find_spec("mcp"), "install .[mcp] for stdio integration")
     def test_agent_remember_recall_and_read_only_policy(self):

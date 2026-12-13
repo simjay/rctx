@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install RCTX, save your first memory in Git, and retrieve it from a shell or an MCP client.">
+  <meta name="description" content="Create, search and share versioned Markdown contexts with a local directory or Git.">
   <title>RCTX documentation · Remote Context</title>
   <link rel="icon" href="brand/favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="stylesheet" href="style.css">
@@ -26,53 +26,49 @@
     </nav>
     <main id="content">
       <h1>Remote Context</h1>
-      <p class="intro">Give humans and AI agents a shared memory they can search from anywhere they have Git access.</p>
-      <p>RCTX stores each memory as Markdown with metadata and a lexical index. A write publishes all three in one Git commit. Search and ranking run on your machine.</p>
+      <p class="intro">Give humans and AI agents a shared memory they can search and update safely.</p>
+      <p>Keep versioned Markdown in a local directory or a Git repository. Each context has its own history. Search runs on your machine.</p>
 
       <section id="install">
         <h2>Install</h2>
-        <p>Use Python 3.11 or later and Git on macOS or Linux. Install the <a href="https://pypi.org/project/remote-context/0.1.0.dev0/">development release from PyPI</a> with pipx.</p>
-        <pre><code>pipx install 'remote-context==0.1.0.dev0'
+        <p>Install this prerelease from the project checkout with Python 3.11 or later. The Git backend also requires Git.</p>
+        <pre><code>python -m pip install .
 rctx --help</code></pre>
-        <p>For the MCP server, use <code>pipx install 'remote-context[mcp]==0.1.0.dev0'</code>. In an active virtual environment, use <code>python -m pip install 'remote-context[mcp]==0.1.0.dev0'</code>.</p>
+        <p>For optional MCP support, install <code>'.[mcp]'</code> in the same environment.</p>
       </section>
 
       <section id="first-memory">
         <h2>Save and retrieve a memory</h2>
-        <p>Try the full workflow in a temporary directory. This creates an empty local Git repository and gives the client a separate place for its configuration and cache.</p>
+        <p>This example creates a local store, appends Markdown, searches item titles and reads the context.</p>
         <pre data-example="quickstart"><code>demo=$(mktemp -d)
 export RCTX_HOME="$demo/client"
-git init --bare "$demo/memory.git"
-
-rctx remote add team "$demo/memory.git" --visibility private --allow-write
-rctx init team
-rctx namespace create team/engineering --description 'Engineering decisions'
-rctx remember team/engineering 'Use Python for small tools.' --title 'Language choice'
-rctx search 'small tools'</code></pre>
-        <p>The search hit includes the memory’s address, revision, and snapshot. You can search across all registered, search-enabled repositories, or browse one namespace with <code>rctx pull team/engineering</code>.</p>
+rctx init team --backend local
+rctx new engineering --description 'Engineering decisions'
+rctx push engineering 'Use Python for small tools.' --title 'Small tools'
+rctx search 'small tools'
+rctx pull engineering</code></pre>
+        <p>Each search hit includes its exact address, revision and snapshot. Use <code>rctx list</code> to browse live contexts.</p>
       </section>
 
       <section id="shared-repository">
         <h2>Share a repository</h2>
-        <p>Use a dedicated Git repository for memories. Register its URL and branch on each client. The first writer runs <code>rctx init</code> on the empty repository. A teammate joining later can register it read-only and fetch the current snapshot.</p>
-        <pre><code>rctx remote add shared git@github.com:YOUR-ORG/team-memory.git --branch main
-rctx sync shared
-rctx list --remote shared</code></pre>
-        <p>Add <code>--allow-write</code> during registration for a client that should write. Git credentials determine repository access. Every reader can see every namespace and its accessible history. Use separate repositories for different audiences.</p>
+        <p>Register a dedicated Git repository on each client. Protect the RCTX refs against force pushes, deletion and direct edits.</p>
+        <pre><code>rctx init shared --backend git --location git@github.com:YOUR-ORG/team-memory.git
+rctx list --store shared</code></pre>
+        <p>Add <code>--allow-write</code> when registering a writer. Everyone with repository read access can see its contexts and historical versions.</p>
       </section>
 
       <section id="updates">
         <h2>Update safely</h2>
         <p>Set the following variables to the values returned by search. Read the exact snapshot, then submit the revision you reviewed with your edit.</p>
-        <pre><code>rctx get "$address" --at "$snapshot"
-rctx update "$address" --if-revision "$revision" --base-snapshot "$snapshot" \
-  --text 'Use Python for command-line tools.'</code></pre>
+        <pre><code>rctx pull "$address" --at "$snapshot"
+rctx push "$address" 'Use Python for command-line tools.' --update --if-revision "$revision"</code></pre>
         <p>If another writer changed that memory, RCTX returns conflict evidence for review. If a connection drops during publication, use <code>rctx transaction status REMOTE UUID</code> to check the receipt. Retry an uncertain write with the same transaction ID.</p>
       </section>
 
       <section id="agents">
         <h2>Connect an agent</h2>
-        <p>Configure your MCP host to launch the virtual environment’s <code>rctx</code> executable with arguments <code>["mcp", "serve"]</code> and the same <code>RCTX_HOME</code> as the CLI. The server uses stdio and starts with read tools. To enable mutations, add <code>--allow-write</code> to the server arguments and authorize the target remote during registration.</p>
+        <p>For optional MCP access, configure your host to launch the virtual environment’s <code>rctx</code> executable with arguments <code>["mcp", "serve"]</code> and the same <code>RCTX_HOME</code> as the CLI. The server uses stdio and starts with read tools. To enable mutations, add <code>--allow-write</code> to the server arguments and authorize the target remote during registration.</p>
         <p>The <a href="https://github.com/simjay/rctx/blob/main/skills/rctx/SKILL.md">RCTX agent skill</a> covers recall, persistence, and reviewing a conflicting edit with a human.</p>
       </section>
 

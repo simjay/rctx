@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-context"
-version = "0.1.0.dev0"
-description = "Transactional, searchable context stored in Git"
+version = "0.1.0.dev1"
+description = "Versioned Markdown contexts for local filesystems and Git"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

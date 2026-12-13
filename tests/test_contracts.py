@@ -1,7 +1,6 @@
-import math
 import unittest
 
-from rctx.catalog import rank
+from rctx.git_store import remote_url
 from rctx.model import (
     Error,
     body_text,
@@ -12,8 +11,8 @@ from rctx.model import (
     stored,
     tokens,
 )
-from rctx.storage import remote_url
-from rctx.transactions import validate_ops
+from rctx.search import rank
+from rctx.transactions import validate
 
 
 class ContractsTest(unittest.TestCase):
@@ -23,29 +22,27 @@ class ContractsTest(unittest.TestCase):
         self.assertEqual(
             tokens("Ｐｙｔｈｏｎ Straße fast_api C++"), ["python", "strasse", "fast", "api", "c"]
         )
-        self.assertEqual(body_text("a\r\nb\rc"), "a\nb\nc")
+        self.assertEqual(body_text("a\r\nb\rc"), "a\r\nb\rc")
         for bad in (b'{"x":0,"x":1}', b'{"x":NaN}', b"\xff"):
             with self.assertRaises(Error):
                 decode(bad)
         with self.assertRaises(Error):
             canonical(float("nan"))
 
-    def test_bm25_uses_all_eligible_documents(self):
-        def doc(i, f, length):
-            return (
-                {"address": f"team/ns/{i}", "repository_id": "one"},
-                {"terms": {"python": f} if f else {}, "document_length": length},
-            )
-
-        hits = rank([doc("a", 2, 4), doc("b", 1, 6), doc("c", 0, 2)], ["python"])
-        self.assertEqual(len(hits), 2)
-        self.assertAlmostEqual(hits[0]["score"], math.log(1.6) * 4.4 / 3.2)
-        self.assertAlmostEqual(hits[1]["score"], math.log(1.6) * 2.2 / 2.65)
+    def test_fuzzy_metadata(self):
+        row = {"name": "Grocery_Shopping", "description": "weekly provisions", "tags": ["food"]}
+        scores = [
+            rank(tokens(q), row)
+            for q in ("grocery shopping", "grocery", "grocer", "grocerry", "quartz")
+        ]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertGreater(scores[-2], 0)
+        self.assertEqual(scores[-1], 0)
+        self.assertGreater(rank(["food"], row), 0)
 
     def test_bad_inputs_and_duplicate_mutations(self):
         op = {
-            "op": "update_memory",
-            "namespace": "notes",
+            "op": "update",
             "item_id": new_id(),
             "expected_revision": new_id(),
             "body": "new",
@@ -58,7 +55,7 @@ class ContractsTest(unittest.TestCase):
             [{**op, "expected_revision": None}],
         ):
             with self.assertRaises(Error):
-                validate_ops(ops)
+                validate(ops)
         for url in (
             "ext::command",
             "https://token@example.com/repo",
